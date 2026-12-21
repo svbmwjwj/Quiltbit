@@ -1,0 +1,99 @@
+# Builds the disk image on GitHub's Mac, from the commit it is run on. Started
+# by hand only. The image is an artifact of the run and, if asked for, in a
+# draft release that a maintainer checks and publishes.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft-release:
+        description: Put the disk image in a draft release
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show the build tools
+        run: sw_vers && xcodebuild -version && cmake --version && ninja --version
+
+      - name: Restore the dependencies
+        id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps/quiltbit
+          key: deps-xcode-27.3-${{ hashFiles('dist/mac/build-deps.sh', 'dist/mac/deps-versions.sh') }}
+
+      - name: Build the dependencies
+        run: dist/mac/build-deps.sh
+
+      - name: Save the dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .deps/quiltbit
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Build the disk image
+        run: dist/mac/build-release.sh --dmg
+
+      # GitHub Free only has attestations for public repositories.
+      - name: Attest the disk image
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: build/dmg/*.dmg
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disk-image
+          path: build/dmg/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  draft-release:
+    if: inputs.draft-release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: disk-image
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          dmg=$(ls Quiltbit-*.dmg)
+          version=${dmg#Quiltbit-}
+          version=${version%-arm64.dmg}
+          case $version in
+            *-beta.*) prerelease=(--prerelease) ;;
+            *-*) echo "::error::$version is not a beta or a release"; exit 1 ;;
+            *) prerelease=() ;;
+          esac
+          shasum -a 256 "$dmg" > "$dmg.sha256"
+          gh release create "v$version" "$dmg" "$dmg.sha256" --draft "${prerelease[@]}" \
+            --target "$GITHUB_SHA" --title "Quiltbit $version" --notes ""

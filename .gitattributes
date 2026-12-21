@@ -1,0 +1,13 @@
+core.eol=lf
+* text eol=lf
+*.icns binary
+*.ico binary
+*.jpg binary
+*.png binary
+*.qm binary
+*.zip binary
+
+test/testdata/crlf.txt text eol=crlf
+
+# disable line endings conversions
+src/base/3rdparty/expected.hpp -text
